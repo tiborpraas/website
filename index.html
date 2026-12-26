@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3x3-kubus</title>
+<meta name="description" content="Draai, hussel en los een 3x3-kubus op in je browser.">
+<style>
+  :root { --s: 60px; --papier: #f3f6f7; --inkt: #10262e; --zacht: #4d646d; --accent: #0b6b57; }
+  @media (prefers-color-scheme: dark) {
+    :root { --papier: #0d1c22; --inkt: #e8f0f2; --zacht: #9fb4bc; --accent: #6fd0b6; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; min-height: 100svh; display: grid; place-items: center; padding: 1rem; background: var(--papier); color: var(--inkt); font: 1.0625rem/1.65 "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif; }
+  .kubus { width: calc(var(--s) * 5.1); max-width: 100%; text-align: center; }
+  .scene { position: relative; height: calc(var(--s) * 5.1); perspective: calc(var(--s) * 18); touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; border-radius: .6rem; }
+  .scene:active { cursor: grabbing; }
+  .scene:focus-visible { outline: 3px solid var(--accent); }
+  .wereld, .blokje { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform-style: preserve-3d; }
+  .vlak { position: absolute; left: calc(var(--s) / -2); top: calc(var(--s) / -2); width: var(--s); height: var(--s); background: #16191b; border-radius: 10%; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+  .vlak[data-kleur]::after { content: ""; position: absolute; inset: 5%; border-radius: 12%; background: var(--k); }
+  .tijd { font-size: 2.5rem; line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; margin: 0; }
+  .status { line-height: 1.45; color: var(--zacht); margin: .25rem auto 1rem; min-height: 2.9em; }
+  .knoppen { display: flex; gap: .6rem; justify-content: center; }
+  button { font: inherit; font-weight: 600; padding: .5rem 1.1rem; border-radius: .5rem; border: 2px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; }
+  button.hoofd { background: var(--accent); color: var(--papier); }
+  button:disabled { opacity: .45; cursor: default; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+</style>
+</head>
+<body>
+
+<main>
+    <div class="kubus">
+      <div class="scene" id="scene" tabindex="0" role="group" aria-label="Draaibare 3x3-kubus. Toetsen U, D, L, R, F en B draaien een laag, met Shift de andere kant op. Pijltjestoetsen draaien de hele kubus.">
+        <div class="wereld" id="wereld"></div>
+      </div>
+      <p class="tijd" id="tijd">0,00</p>
+      <p class="status" id="status" role="status">Sleep over een vlak om een laag te draaien, of ernaast om de kubus te draaien.</p>
+      <div class="knoppen">
+        <button class="hoofd" id="hussel" type="button">Hussel</button>
+        <button id="losop" type="button" disabled>Los op</button>
+      </div>
+    </div>
+</main>
+
+<script>
+(() => {
+  // Grootte van een blokje in pixels: kleiner op een telefoon
+  const S = Math.min(innerWidth, innerHeight - 220) < 460 ? 60 : 84;
+  document.documentElement.style.setProperty('--s', S + 'px');
+  const el = id => document.getElementById(id);
+  const scene = el('scene'), wereld = el('wereld'), tijdEl = el('tijd'), statusEl = el('status');
+  const husselKnop = el('hussel'), losopKnop = el('losop');
+  const rustig = matchMedia('(prefers-reduced-motion: reduce)');
+
+  // Rekenen met 3x3-matrices (rijen) en richtingen
+  const keer = (a, b) => a.map(r => [0, 1, 2].map(k => r[0]*b[0][k] + r[1]*b[1][k] + r[2]*b[2][k]));
+  const pas = (m, v) => m.map(r => r[0]*v[0] + r[1]*v[1] + r[2]*v[2]);
+  const kruis = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  const eenheid = i => [0, 1, 2].map(k => k === i ? 1 : 0);
+  function draai(as, graden) {
+    const r = graden * Math.PI / 180, c = Math.cos(r), s = Math.sin(r);
+    if (as === 0) return [[1,0,0],[0,c,-s],[0,s,c]];
+    if (as === 1) return [[c,0,s],[0,1,0],[-s,0,c]];
+    return [[c,-s,0],[s,c,0],[0,0,1]];
+  }
+  const css = (m, t = [0,0,0]) => 'matrix3d(' + [0,1,2].map(k => [m[0][k], m[1][k], m[2][k], 0].map(x => x.toFixed(5)).join()).join() + ',' + t.map(x => x.toFixed(3)).join() + ',1)';
+
+  // Zes vlakken: richting, stand en kleur
+  const VLAKKEN = [
+    { n: [ 1, 0, 0], t: 'rotateY(90deg)',  k: '#c92a2a' },
+    { n: [-1, 0, 0], t: 'rotateY(-90deg)', k: '#f5811f' },
+    { n: [ 0, 1, 0], t: 'rotateX(-90deg)', k: '#ffd21f' },
+    { n: [ 0,-1, 0], t: 'rotateX(90deg)',  k: '#ffffff' },
+    { n: [ 0, 0, 1], t: '',                k: '#169b55' },
+    { n: [ 0, 0,-1], t: 'rotateY(180deg)', k: '#1d5fc4' }
+  ];
+
+  const blokjes = [];
+  for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+    if (!x && !y && !z) continue;
+    const b = { p: [x, y, z], m: [[1,0,0],[0,1,0],[0,0,1]], stickers: [], el: document.createElement('div') };
+    b.el.className = 'blokje';
+    VLAKKEN.forEach((v, i) => {
+      const d = document.createElement('div');
+      d.className = 'vlak';
+      d.style.transform = v.t + ' translateZ(' + S / 2 + 'px)';
+      if (v.n.some((c, a) => c && c === b.p[a])) {
+        d.dataset.kleur = i;
+        d.style.setProperty('--k', v.k);
+        b.stickers.push(i);
+      }
+      d.blokje = b; d.richting = v.n;
+      b.el.append(d);
+    });
+    wereld.append(b.el);
+    blokjes.push(b);
+  }
+
+  // De kubus blijft rechtop: links/rechts draait hem rond, omhoog/omlaag kantelt hem
+  let kantel = -26, rond = -34, zicht;
+  function kijk(dRond, dKantel) {
+    rond += dRond;
+    kantel = Math.max(-85, Math.min(85, kantel + dKantel));
+    zicht = keer(draai(0, kantel), draai(1, rond));
+    wereld.style.transform = css(zicht);
+  }
+  function toon(b, extra) {
+    const m = extra ? keer(extra, b.m) : b.m, p = b.p.map(c => c * S);
+    b.el.style.transform = css(m, extra ? pas(extra, p) : p);
+  }
+  const laagVan = (as, laag) => blokjes.filter(b => b.p[as] === laag);
+  const toonLaag = (as, laag, graden) => { const d = draai(as, graden); laagVan(as, laag).forEach(b => toon(b, d)); };
+
+  // Leg een draai vast in kwartslagen, met hele getallen zodat niets verschuift
+  function legVast(as, laag, kwart) {
+    const d = draai(as, kwart * 90).map(r => r.map(Math.round));
+    laagVan(as, laag).forEach(b => {
+      b.p = pas(d, b.p).map(Math.round);
+      b.m = keer(d, b.m).map(r => r.map(Math.round));
+      toon(b);
+    });
+    kwart = ((kwart % 4) + 4) % 4;
+    if (!kwart) return;
+    const vorige = zetten[zetten.length - 1];
+    if (vorige && vorige.as === as && vorige.laag === laag) {
+      vorige.kwart = (vorige.kwart + kwart) % 4;
+      if (!vorige.kwart) zetten.pop();
+    } else zetten.push({ as, laag, kwart });
+  }
+
+  // Opgelost als elk vlak een kleur heeft
+  function opgelost() {
+    return VLAKKEN.every(({ n }) => {
+      const kleuren = new Set();
+      blokjes.forEach(b => b.stickers.forEach(i => {
+        if (pas(b.m, VLAKKEN[i].n).every((c, a) => c === n[a])) kleuren.add(i);
+      }));
+      return kleuren.size === 1;
+    });
+  }
+
+  let zetten = [], bezig = false, klaarVoorTijd = false, start = 0, klok = 0;
+  const alsTijd = s => s.toFixed(2).replace('.', ',');
+  function startTijd() {
+    if (!klaarVoorTijd) return;
+    klaarVoorTijd = false;
+    start = performance.now();
+    klok = setInterval(() => { tijdEl.textContent = alsTijd((performance.now() - start) / 1000); }, 40);
+    statusEl.textContent = 'De tijd loopt.';
+  }
+  function stopTijd() { clearInterval(klok); klok = 0; klaarVoorTijd = false; }
+  function knoppen() { husselKnop.disabled = bezig; losopKnop.disabled = bezig || !zetten.length; }
+
+  function animeer(as, laag, van, naar, duur) {
+    if (rustig.matches) duur = 0;
+    return new Promise(klaar => {
+      const t0 = performance.now();
+      // De timer vangt op dat animaties stilstaan in een verborgen tabblad
+      let af = false;
+      const einde = () => { if (!af) { af = true; klaar(); } };
+      setTimeout(einde, duur + 120);
+      (function stap(t) {
+        if (af) return;
+        const f = duur ? Math.min(1, Math.max(0, (t - t0) / duur)) : 1;
+        toonLaag(as, laag, van + (naar - van) * (1 - (1 - f) ** 3));
+        f < 1 ? requestAnimationFrame(stap) : einde();
+      })(t0);
+    });
+  }
+
+  function naZet() {
+    if (!opgelost()) {
+      if (!klok && !klaarVoorTijd) { tijdEl.textContent = '0,00'; statusEl.textContent = 'Hussel de kubus om je tijd op te nemen.'; }
+      return;
+    }
+    zetten = [];
+    if (!klok) return;
+    const s = (performance.now() - start) / 1000;
+    stopTijd();
+    tijdEl.textContent = alsTijd(s);
+    statusEl.textContent = 'Opgelost in ' + alsTijd(s) + ' seconden!';
+  }
+
+  async function zet(as, laag, kwart, van = 0, duur = 180) {
+    bezig = true; knoppen();
+    await animeer(as, laag, van, kwart * 90, duur);
+    legVast(as, laag, kwart);
+    naZet();
+    bezig = false; knoppen();
+  }
+
+  husselKnop.addEventListener('click', async () => {
+    if (bezig) return;
+    stopTijd();
+    tijdEl.textContent = '0,00';
+    statusEl.textContent = 'De kubus wordt gehusseld.';
+    bezig = true; knoppen();
+    let vorigeAs = -1;
+    for (let i = 0; i < 20; i++) {
+      let as; do as = Math.floor(Math.random() * 3); while (as === vorigeAs);
+      vorigeAs = as;
+      const laag = Math.random() < .5 ? -1 : 1, kwart = [1, -1, 2][Math.floor(Math.random() * 3)];
+      await animeer(as, laag, 0, kwart * 90, 70);
+      legVast(as, laag, kwart);
+    }
+    bezig = false; klaarVoorTijd = true; knoppen();
+    statusEl.textContent = 'Klaar. De tijd start bij je eerste draai.';
+  });
+
+  losopKnop.addEventListener('click', async () => {
+    if (bezig) return;
+    stopTijd();
+    tijdEl.textContent = '0,00';
+    statusEl.textContent = 'De kubus wordt teruggedraaid.';
+    bezig = true; knoppen();
+    const terug = zetten.slice().reverse();
+    for (const z of terug) {
+      const kwart = z.kwart === 3 ? 1 : -z.kwart;
+      await animeer(z.as, z.laag, 0, kwart * 90, 110);
+      legVast(z.as, z.laag, kwart);
+    }
+    zetten = []; bezig = false; knoppen();
+    statusEl.textContent = 'De kubus is weer heel. Hussel hem om het zelf te proberen.';
+  });
+
+  // Slepen met muis of vinger
+  let sleep = null;
+  scene.addEventListener('pointerdown', e => {
+    if (sleep || e.button) return;
+    const v = e.target.closest('.vlak');
+    if (v && bezig) return;
+    scene.setPointerCapture(e.pointerId);
+    sleep = { id: e.pointerId, x: e.clientX, y: e.clientY, graden: 0 };
+    if (v) { sleep.p = v.blokje.p; sleep.n = pas(v.blokje.m, v.richting); }
+  });
+  scene.addEventListener('pointermove', e => {
+    if (!sleep || e.pointerId !== sleep.id) return;
+    const dx = e.clientX - sleep.x, dy = e.clientY - sleep.y;
+    if (!sleep.n) {
+      sleep.x = e.clientX; sleep.y = e.clientY;
+      return kijk(dx * .5, -dy * .5);
+    }
+    if (sleep.as === undefined) {
+      if (Math.hypot(dx, dy) < 8 || bezig) return;
+      let beste = -1;
+      [0, 1, 2].filter(a => !sleep.n[a]).forEach(a => {
+        const r = pas(zicht, kruis(eenheid(a), sleep.n)), lengte = Math.hypot(r[0], r[1]) || 1;
+        const score = Math.abs(dx * r[0] + dy * r[1]) / lengte;
+        if (score > beste) { beste = score; sleep.as = a; sleep.r = [r[0] / lengte, r[1] / lengte]; }
+      });
+      sleep.laag = sleep.p[sleep.as];
+      bezig = true; knoppen();
+      startTijd();
+    }
+    sleep.graden = (dx * sleep.r[0] + dy * sleep.r[1]) / (1.5 * S) * 57.3;
+    toonLaag(sleep.as, sleep.laag, sleep.graden);
+  });
+  function laatLos(e) {
+    if (!sleep || e.pointerId !== sleep.id) return;
+    const s = sleep; sleep = null;
+    if (s.as === undefined) return;
+    let kwart = Math.round(s.graden / 90);
+    if (!kwart && Math.abs(s.graden) > 20) kwart = Math.sign(s.graden);
+    zet(s.as, s.laag, kwart, s.graden, 130);
+  }
+  scene.addEventListener('pointerup', laatLos);
+  scene.addEventListener('pointercancel', laatLos);
+
+  // Toetsenbord: F is het vlak dat het meest naar je toe wijst
+  scene.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const pijl = { ArrowLeft: [-15, 0], ArrowRight: [15, 0], ArrowUp: [0, 15], ArrowDown: [0, -15] }[e.key];
+    if (pijl) { e.preventDefault(); return kijk(...pijl); }
+    const toets = e.key.toUpperCase();
+    if (!'UDLRFB'.includes(toets) || toets.length !== 1 || bezig || sleep) return;
+    const kies = (doel, vrij) => vrij.map(v => v.n).sort((a, b) => {
+      const s = n => pas(zicht, n).reduce((t, c, i) => t + c * doel[i], 0);
+      return s(b) - s(a);
+    })[0];
+    const F = kies([0, 0, 1], VLAKKEN);
+    const U = kies([0, -1, 0], VLAKKEN.filter(v => !v.n.some((c, i) => c && F[i])));
+    const R = kruis(F, U);
+    const min = v => v.map(c => -c);
+    const n = { F, B: min(F), U, D: min(U), L: min(R), R }[toets];
+    const as = n.findIndex(c => c);
+    startTijd();
+    zet(as, n[as], n[as] * (e.shiftKey ? -1 : 1));
+  });
+
+  blokjes.forEach(b => toon(b));
+  kijk(0, 0);
+})();
+</script>
+
+</body>
+</html>
